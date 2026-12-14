@@ -1,0 +1,43 @@
+name: AI PR Auditor
+description: Review pull request changes with project rules and an LLM.
+
+inputs:
+  github_token:
+    description: GitHub token with permission to read pull requests and write reviews.
+    required: true
+  llm_provider:
+    description: LLM provider. Valid options are openai, ollama, and cli.
+    required: false
+    default: openai
+  llm_api_key:
+    description: API key for the LLM provider. Optional for Ollama and CLI modes.
+    required: false
+    default: ""
+  llm_base_url:
+    description: Optional OpenAI-compatible API base URL.
+    required: false
+    default: ""
+  llm_model:
+    description: Model name used by the selected provider.
+    required: false
+    default: gpt-4o-mini
+  rules_file:
+    description: Path to the rules YAML file relative to the repository workspace.
+    required: false
+    default: .pr-rules.yml
+
+runs:
+  using: docker
+  image: Dockerfile
+  args:
+    - --rules-file
+    - ${{ inputs.rules_file }}
+  env:
+    GITHUB_TOKEN: ${{ inputs.github_token }}
+    GITHUB_REPOSITORY: ${{ github.repository }}
+    GITHUB_API_URL: ${{ github.api_url }}
+    PR_NUMBER: ${{ github.event.pull_request.number }}
+    LLM_PROVIDER: ${{ inputs.llm_provider }}
+    LLM_API_KEY: ${{ inputs.llm_api_key }}
+    LLM_BASE_URL: ${{ inputs.llm_base_url }}
+    LLM_MODEL: ${{ inputs.llm_model }}

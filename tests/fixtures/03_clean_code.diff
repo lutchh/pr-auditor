@@ -1,0 +1,15 @@
+diff --git a/src/safe_users.py b/src/safe_users.py
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/src/safe_users.py
+@@ -0,0 +1,9 @@
++import logging
++
++logger = logging.getLogger(__name__)
++
++def get_user(connection, username):
++    query = "SELECT * FROM users WHERE username = ?"
++    return connection.execute(query, (username,)).fetchone()
++
++logger.info("User repository initialized.")

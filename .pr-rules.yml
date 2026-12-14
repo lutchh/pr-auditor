@@ -1,0 +1,25 @@
+ignore_patterns:
+  - "*.lock"
+  - "package-lock.json"
+  - "yarn.lock"
+  - "*.png"
+  - "*.jpg"
+  - "*.jpeg"
+  - "*.gif"
+  - "dist/*"
+
+max_chars_per_file: 8000
+fail_on_severity: high
+
+rules:
+  - id: no-hardcoded-secrets
+    severity: high
+    description: Do not commit API keys, passwords, tokens, or other secrets.
+
+  - id: no-dynamic-sql
+    severity: high
+    description: Use parameterized queries instead of string concatenation or interpolation for SQL.
+
+  - id: use-logger
+    severity: low
+    description: Use the project logger instead of print() for application output.

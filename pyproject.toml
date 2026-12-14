@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pr-auditor"
+version = "0.1.0"
+description = "AI-assisted pull request security and project-rule reviews"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pyyaml",
+    "openai",
+    "requests",
+]
+
+[project.scripts]
+pr-auditor = "src.main:main"
+
+[tool.setuptools]
+packages = ["src"]

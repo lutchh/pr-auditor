@@ -1,0 +1,29 @@
+# Python bytecode and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+
+# Virtual environments
+.venv/
+.test-venv/
+.verification-venv/
+
+# Packaging artifacts
+build/
+dist/
+release/
+*.egg-info/
+
+# Local secrets and environment overrides
+.env
+.env.*
+
+# Generated review prompts
+review-prompt.txt
+
+# Operating system files
+.DS_Store
+Thumbs.db
