@@ -128,7 +128,8 @@ def parse_diff(
     Each returned hunk has a ``line_number`` for its first new-file line and a
     ``content`` string. Every content line starts with its actual new-file line
     number and retains its unified diff prefix, so additions remain identifiable.
-    Removed lines are omitted and do not increment the new-file line counter.
+    Removed lines are included without line numbers for security context and do
+    not increment the new-file line counter.
     """
     files = []
     current_path = None
@@ -185,8 +186,8 @@ def parse_diff(
             current_hunk.lines.append(f"{new_line_number}: {line}")
             new_line_number += 1
         elif diff_prefix == "-":
-            # A removed line has no line number in the new file.
-            continue
+            # Keep old-file context without inventing a new-file line number.
+            current_hunk.lines.append(f"     {line}")
 
     file_result = _build_file_result(
         current_path,
@@ -236,6 +237,7 @@ if __name__ == "__main__":
     assert [item["file_path"] for item in parsed] == ["src/app.py"]
     assert parsed[0]["hunks"][0]["content"].splitlines() == [
         "1:  import os",
+        '     -TOKEN = os.getenv("TOKEN")',
         '2: +TOKEN = "not-a-real-token"',
         "3: +print(TOKEN)",
         '4:  print("ready")',

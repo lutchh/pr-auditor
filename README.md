@@ -30,7 +30,7 @@ export LLM_CLI_CMD="claude -p"
 pr-auditor --diff-file tests/fixtures/01_hardcoded_secret.diff --dry-run
 ```
 
-For Gemini CLI, set `LLM_CLI_CMD="gemini -p"`. No `LLM_API_KEY` is needed in CLI mode.
+For another AI CLI, set `LLM_CLI_CMD` to the command that reads a prompt from standard input. No `LLM_API_KEY` is needed in CLI mode.
 
 If no supported AI CLI is installed, export the prompt and paste it into a chat interface:
 
@@ -60,7 +60,7 @@ Ollama mode defaults to `http://localhost:11434/v1` and does not require an API 
 ```bash
 export LLM_PROVIDER=openai
 export LLM_API_KEY=your-api-key
-export LLM_MODEL=gpt-4o-mini
+export LLM_MODEL=gpt-6-luna
 pr-auditor --diff-file tests/fixtures/01_hardcoded_secret.diff --dry-run
 ```
 
@@ -89,15 +89,19 @@ jobs:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           llm_provider: openai
           llm_api_key: ${{ secrets.OPENAI_API_KEY }}
-          llm_model: gpt-4o-mini
+          llm_model: gpt-6-luna
           rules_file: .pr-rules.yml
 ```
 
 This example uses the `main` branch. For reproducible workflows, pin the action to a release tag or full commit SHA. Checkout is required so the action can read the repository's rules file.
 
+The Docker Action supports `openai` and `ollama` providers. Subscription CLI mode is supported for local use only because the Action does not include interactive CLI tools or their credentials.
+
 ## Rules
 
 Customize `.pr-rules.yml` with file ignore globs, a per-file character limit, a failure severity threshold, and project-specific rules. If the file is absent, safe default security rules are used.
+
+For remote pull request reviews, rules are read from the PR's immutable base SHA rather than the contributor-controlled workspace. Finding severity is derived from these trusted rules. Malformed or schema-invalid LLM responses fail closed with exit code `2`; removed diff lines are included as unnumbered security context.
 
 ## Local Verification
 

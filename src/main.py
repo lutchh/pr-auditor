@@ -2,15 +2,17 @@
 
 import argparse
 import logging
+import os
 from pathlib import Path
 import sys
 
-from .config_loader import load_config
+from .config_loader import load_config, load_config_text
 from .diff_parser import parse_diff
 from .github_commenter import (
     GitHubCommenter,
     GitHubCommenterError,
     format_finding_comment,
+    validate_finding_locations,
 )
 from .llm_client import LLMClient, LLMClientError
 
@@ -43,7 +45,11 @@ def main(argv: list[str] | None = None) -> int:
     """Run the review workflow and return a process exit code."""
     parser = argparse.ArgumentParser(description="Review a pull request with project rules and an LLM.")
     parser.add_argument("--diff-file", help="Read a unified diff from this file instead of GitHub.")
-    parser.add_argument("--rules-file", default=".pr-rules.yml", help="Path to the rules YAML file.")
+    parser.add_argument(
+        "--rules-file",
+        default=".pr-rules.yml",
+        help="Local rules path, or a base-revision repository path for remote PR reviews.",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -53,13 +59,31 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(message)s")
 
     try:
-        config = load_config(args.rules_file)
-        commenter = None
+        if (
+            os.getenv("GITHUB_ACTIONS", "").lower() == "true"
+            and os.getenv("LLM_PROVIDER", "openai").strip().lower() == "cli"
+        ):
+            raise LLMClientError(
+                "The cli provider is supported for local use only. "
+                "Use openai or ollama with this Docker Action."
+            )
 
+        commenter = None
         if args.diff_file:
+            config = load_config(args.rules_file)
             diff_text = Path(args.diff_file).read_text(encoding="utf-8")
         else:
             commenter = GitHubCommenter()
+            base_sha = commenter.fetch_pr_base_sha()
+            rules_text = commenter.fetch_repository_file(
+                args.rules_file,
+                base_sha,
+                missing_ok=True,
+            )
+            config = load_config_text(
+                rules_text,
+                source=f"{args.rules_file}@{base_sha}",
+            )
             diff_text = commenter.fetch_pr_diff()
 
         files = parse_diff(
@@ -73,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
 
         llm_client = LLMClient()
         findings = llm_client.analyze(files, config["rules"])
+        validate_finding_locations(findings, files)
         print(f"Analyzed {len(files)} file(s); found {len(findings)} finding(s).")
 
         if args.dry_run:

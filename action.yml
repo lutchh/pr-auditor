@@ -6,11 +6,11 @@ inputs:
     description: GitHub token with permission to read pull requests and write reviews.
     required: true
   llm_provider:
-    description: LLM provider. Valid options are openai, ollama, and cli.
+    description: LLM provider. Valid options for this Docker Action are openai and ollama.
     required: false
     default: openai
   llm_api_key:
-    description: API key for the LLM provider. Optional for Ollama and CLI modes.
+    description: API key for the LLM provider. Optional only for Ollama mode.
     required: false
     default: ""
   llm_base_url:
@@ -20,9 +20,9 @@ inputs:
   llm_model:
     description: Model name used by the selected provider.
     required: false
-    default: gpt-4o-mini
+    default: gpt-6-luna
   rules_file:
-    description: Path to the rules YAML file relative to the repository workspace.
+    description: Repository-relative rules path, loaded from the pull request base revision.
     required: false
     default: .pr-rules.yml
 

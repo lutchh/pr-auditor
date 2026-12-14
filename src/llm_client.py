@@ -14,7 +14,8 @@ logger = logging.getLogger(__name__)
 
 SYSTEM_PROMPT = """You are a focused application security and project-rule reviewer.
 Review only the supplied changed code. Focus exclusively on the supplied project rules and obvious security vulnerabilities; do not report style preferences or unrelated issues.
-Use the actual new-file line numbers embedded in the supplied hunks. Report only lines that exist in the new file.
+Use the actual new-file line numbers embedded in the supplied hunks. Report only numbered lines that exist in the new file.
+Unnumbered lines starting with "-" were removed from the old file. Analyze their security impact, but never target them for a new-file comment.
 Return only one valid JSON object with this exact top-level shape: {"findings": [...]}.
 Each finding must contain exactly these fields: file_path (string), line_number (integer), severity ("high", "medium", or "low"), rule_id (string), issue (short English explanation), and suggestion (short English remediation).
 Use the matching project rule id, or "security" for an obvious vulnerability outside the project rules.
@@ -30,64 +31,59 @@ _FINDING_FIELDS = (
 )
 _REQUIRED_FIELDS = frozenset(_FINDING_FIELDS)
 _VALID_SEVERITIES = {"high", "medium", "low"}
-_FENCED_BLOCK = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+_FENCED_RESPONSE = re.compile(r"^```(?:json)?\s*(.*?)\s*```$", re.IGNORECASE | re.DOTALL)
 
 
 class LLMClientError(RuntimeError):
     """Raised when an LLM provider cannot complete a request."""
 
 
+class LLMResponseError(LLMClientError):
+    """Raised when an LLM response is not trustworthy enough to fail open."""
+
+
 def _decode_json_object(response_text: str) -> dict:
-    """Decode a JSON object from plain, fenced, or prose-wrapped output."""
+    """Decode the complete response as JSON, allowing one outer code fence."""
     stripped = response_text.strip()
-    candidates = _FENCED_BLOCK.findall(stripped) + [stripped]
-    decoder = json.JSONDecoder()
+    fenced = _FENCED_RESPONSE.fullmatch(stripped)
+    if fenced:
+        stripped = fenced.group(1).strip()
 
-    for candidate in candidates:
-        candidate = candidate.strip()
-        if not candidate:
-            continue
-
-        try:
-            decoded = json.loads(candidate)
-            if isinstance(decoded, dict):
-                return decoded
-        except json.JSONDecodeError:
-            pass
-
-        # raw_decode tolerates explanatory text after the first complete object.
-        for match in re.finditer(r"\{", candidate):
-            try:
-                decoded, _ = decoder.raw_decode(candidate[match.start() :])
-                if isinstance(decoded, dict):
-                    return decoded
-            except json.JSONDecodeError:
-                continue
-
-    raise ValueError("No valid JSON object was found in the LLM response.")
+    try:
+        decoded = json.loads(stripped)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"The complete LLM response is not valid JSON: {exc.msg}") from exc
+    if not isinstance(decoded, dict):
+        raise ValueError("The LLM response must be a JSON object.")
+    return decoded
 
 
-def parse_llm_response(response_text: str) -> list[dict]:
-    """Return schema-valid findings, or an empty list for malformed output."""
+def parse_llm_response(response_text: str, strict: bool = True) -> list[dict]:
+    """Validate all findings, failing closed unless lenient mode is explicit."""
+
+    def reject(message: str) -> None:
+        if strict:
+            raise LLMResponseError(message)
+        logger.error("%s", message)
+
     if not isinstance(response_text, str):
-        logger.error("Invalid LLM response: expected text, received %s.", type(response_text).__name__)
+        reject("Invalid LLM response: expected text.")
         return []
 
     try:
         payload = _decode_json_object(response_text)
     except ValueError as exc:
-        logger.error("Could not parse LLM response as JSON: %s", exc)
+        reject(str(exc))
         return []
 
-    findings = payload.get("findings")
-    if not isinstance(findings, list):
-        logger.error("Invalid LLM JSON response: findings must be a list.")
+    if set(payload) != {"findings"} or not isinstance(payload["findings"], list):
+        reject("Invalid LLM JSON response: the object must contain only a findings list.")
         return []
 
     valid_findings = []
-    for index, finding in enumerate(findings):
+    for index, finding in enumerate(payload["findings"]):
         if not isinstance(finding, dict) or set(finding) != _REQUIRED_FIELDS:
-            logger.warning("Skipping finding %d: fields do not match the required schema.", index)
+            reject(f"Finding {index} does not match the required field schema.")
             continue
 
         if (
@@ -95,11 +91,11 @@ def parse_llm_response(response_text: str) -> list[dict]:
             or not isinstance(finding["line_number"], int)
             or finding["line_number"] < 1
         ):
-            logger.warning("Skipping finding %d: line_number must be a positive integer.", index)
+            reject(f"Finding {index} line_number must be a positive integer.")
             continue
 
         if finding["severity"] not in _VALID_SEVERITIES:
-            logger.warning("Skipping finding %d: severity is invalid.", index)
+            reject(f"Finding {index} severity is invalid.")
             continue
 
         if any(
@@ -107,7 +103,7 @@ def parse_llm_response(response_text: str) -> list[dict]:
             for field in _FINDING_FIELDS
             if field not in {"line_number", "severity"}
         ):
-            logger.warning("Skipping finding %d: text fields must be non-empty strings.", index)
+            reject(f"Finding {index} text fields must be non-empty strings.")
             continue
 
         valid_findings.append({field: finding[field] for field in _FINDING_FIELDS})
@@ -153,7 +149,7 @@ class LLMClient:
         if self.provider not in {"cli", "ollama", "openai"}:
             raise ValueError("LLM_PROVIDER must be one of: cli, ollama, openai.")
 
-        self.model = model or os.getenv("LLM_MODEL", "gpt-4o-mini")
+        self.model = model or os.getenv("LLM_MODEL", "gpt-6-luna")
         self.cli_cmd = cli_cmd if cli_cmd is not None else os.getenv("LLM_CLI_CMD")
         self.timeout = timeout
 
@@ -228,15 +224,20 @@ class LLMClient:
 
     def _run_openai(self, prompt: str) -> str:
         client = self._get_openai_client()
+        request_options = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0,
+        }
+        if self.model.startswith("gpt-6-"):
+            # GPT-6 permits temperature only when reasoning effort is none.
+            request_options["reasoning_effort"] = "none"
+
         try:
-            response = client.chat.completions.create(
-                model=self.model,
-                messages=[
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0,
-            )
+            response = client.chat.completions.create(**request_options)
         except Exception as exc:
             raise LLMClientError(f"{self.provider} request failed: {exc}") from exc
 
@@ -245,10 +246,26 @@ class LLMClient:
         return response.choices[0].message.content or ""
 
     def analyze_file(self, file_data: dict, rules: list[dict]) -> list[dict]:
-        """Analyze one parsed file and return validated findings."""
+        """Analyze one file, then derive severity from trusted project rules."""
         prompt = build_review_prompt(file_data, rules)
         response_text = self._run_cli(prompt) if self.provider == "cli" else self._run_openai(prompt)
-        return parse_llm_response(response_text)
+        findings = parse_llm_response(response_text, strict=True)
+        rule_severities = {rule["id"]: rule["severity"] for rule in rules}
+
+        for finding in findings:
+            if finding["file_path"] != file_data["file_path"]:
+                raise LLMResponseError(
+                    f"Finding file_path does not match the analyzed file: {finding['file_path']}"
+                )
+            rule_id = finding["rule_id"]
+            if rule_id == "security":
+                finding["severity"] = "high"
+            elif rule_id in rule_severities:
+                finding["severity"] = rule_severities[rule_id]
+            else:
+                raise LLMResponseError(f"Finding contains an unknown rule_id: {rule_id}")
+
+        return findings
 
     def analyze(self, files: list[dict], rules: list[dict]) -> list[dict]:
         """Analyze files independently and aggregate their findings."""

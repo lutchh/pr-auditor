@@ -81,22 +81,31 @@ def _validate_config(config: dict) -> dict:
     return validated
 
 
-def load_config(config_path: str | Path = ".pr-rules.yml") -> dict:
-    """Load a rules file, falling back to safe defaults when it is absent."""
-    path = Path(config_path)
+def load_config_text(config_text: str | None, source: str = "configuration") -> dict:
+    """Validate YAML text from a local file or a trusted remote revision."""
+    if config_text is None:
+        logger.warning("Rules file not found: %s. Using default security rules.", source)
+        return deepcopy(DEFAULT_CONFIG)
 
     try:
-        with path.open("r", encoding="utf-8") as config_file:
-            raw_config = yaml.safe_load(config_file)
+        raw_config = yaml.safe_load(config_text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Invalid YAML in configuration '{source}': {exc}") from exc
+
+    try:
+        return _validate_config(raw_config)
+    except ValueError as exc:
+        raise ValueError(f"Invalid configuration in '{source}': {exc}") from exc
+
+
+def load_config(config_path: str | Path = ".pr-rules.yml") -> dict:
+    """Load a local rules file, falling back to safe defaults when it is absent."""
+    path = Path(config_path)
+    try:
+        config_text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         logger.warning(
             "Configuration file not found: %s. Using default security rules.", path
         )
         return deepcopy(DEFAULT_CONFIG)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML in configuration file '{path}': {exc}") from exc
-
-    try:
-        return _validate_config(raw_config)
-    except ValueError as exc:
-        raise ValueError(f"Invalid configuration in '{path}': {exc}") from exc
+    return load_config_text(config_text, source=str(path))

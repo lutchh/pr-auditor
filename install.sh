@@ -28,11 +28,13 @@ if [[ -z "$PACKAGE_SOURCE" ]]; then
 
     if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/pyproject.toml" ]]; then
         PACKAGE_SOURCE="$SCRIPT_DIR"
-    elif [[ -f "$PWD/pyproject.toml" ]]; then
+    elif [[ -f "$PWD/pyproject.toml" && -f "$PWD/src/main.py" ]] &&
+        grep -F 'name = "pr-auditor"' "$PWD/pyproject.toml" >/dev/null; then
         PACKAGE_SOURCE="$PWD"
     else
-        # A piped installer has no local source tree, so use the published package.
-        PACKAGE_SOURCE="pr-auditor"
+        echo "Error: No local project was found. Set PR_AUDITOR_PACKAGE to a trusted source archive URL." >&2
+        echo "Example: https://github.com/lutchh/pr-auditor/archive/refs/heads/main.zip" >&2
+        exit 1
     fi
 fi
 
