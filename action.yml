@@ -5,6 +5,10 @@ inputs:
   github_token:
     description: GitHub token with permission to read pull requests and write reviews.
     required: true
+  bot_login:
+    description: Optional GitHub login that owns auditor comments; set for a custom PAT or GitHub App token.
+    required: false
+    default: ""
   llm_provider:
     description: LLM provider. Valid options for this Docker Action are openai and ollama.
     required: false
@@ -34,6 +38,7 @@ runs:
     - ${{ inputs.rules_file }}
   env:
     GITHUB_TOKEN: ${{ inputs.github_token }}
+    PR_AUDITOR_BOT_LOGIN: ${{ inputs.bot_login }}
     GITHUB_REPOSITORY: ${{ github.repository }}
     GITHUB_API_URL: ${{ github.api_url }}
     PR_NUMBER: ${{ github.event.pull_request.number }}

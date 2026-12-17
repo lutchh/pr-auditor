@@ -13,6 +13,7 @@ VALID_SEVERITIES = {"high", "medium", "low"}
 DEFAULT_CONFIG = {
     "ignore_patterns": ["*.lock", "package-lock.json", "yarn.lock", "*.png", "dist/*"],
     "max_chars_per_file": 8000,
+    "max_chunks_per_run": 100,
     "fail_on_severity": "high",
     "rules": [
         {
@@ -52,6 +53,10 @@ def _validate_config(config: dict) -> dict:
     max_chars = validated["max_chars_per_file"]
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
         raise ValueError("max_chars_per_file must be a positive integer.")
+
+    max_chunks = validated["max_chunks_per_run"]
+    if isinstance(max_chunks, bool) or not isinstance(max_chunks, int) or max_chunks <= 0:
+        raise ValueError("max_chunks_per_run must be a positive integer.")
 
     fail_on_severity = validated["fail_on_severity"]
     if fail_on_severity not in VALID_SEVERITIES:

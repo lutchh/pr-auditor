@@ -48,7 +48,7 @@ def validate_finding_locations(findings: list[dict], files: list[dict]) -> None:
                 match = _NUMBERED_DIFF_LINE.match(line)
                 if match:
                     file_lines.add(int(match.group(1)))
-        valid_lines[file_data.get("file_path")] = file_lines
+        valid_lines.setdefault(file_data.get("file_path"), set()).update(file_lines)
 
     for finding in findings:
         file_path = finding["file_path"]
@@ -69,6 +69,7 @@ class GitHubCommenter:
         repository: str | None = None,
         pr_number: str | int | None = None,
         api_url: str | None = None,
+        bot_login: str | None = None,
         session=None,
         timeout: float = 30,
     ) -> None:
@@ -98,6 +99,8 @@ class GitHubCommenter:
             raise GitHubCommenterError("PR_NUMBER must be a positive integer.")
 
         self.api_url = (api_url or os.getenv("GITHUB_API_URL", "https://api.github.com")).rstrip("/")
+        configured_bot = bot_login if bot_login is not None else os.getenv("PR_AUDITOR_BOT_LOGIN")
+        self.bot_login = configured_bot.strip() if configured_bot else None
         self.session = session or requests.Session()
         self.timeout = timeout
         self.headers = {
@@ -198,11 +201,38 @@ class GitHubCommenter:
                 return comments
             page += 1
 
+    def _resolve_bot_login(self) -> str:
+        """Resolve the comment owner without trusting spoofable body signatures."""
+        if self.bot_login:
+            return self.bot_login
+
+        try:
+            response = self._request("GET", "/user")
+        except GitHubCommenterError as exc:
+            if (
+                os.getenv("GITHUB_ACTIONS", "").lower() == "true"
+                and exc.status_code in {403, 404}
+            ):
+                self.bot_login = "github-actions[bot]"
+                return self.bot_login
+            raise
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise GitHubCommenterError("GitHub returned an invalid user response.") from exc
+        login = payload.get("login") if isinstance(payload, dict) else None
+        if not isinstance(login, str) or not login.strip():
+            raise GitHubCommenterError("GitHub returned an invalid authenticated user.")
+        self.bot_login = login.strip()
+        return self.bot_login
+
     def _list_bot_comments(self) -> list[dict]:
+        bot_login = self._resolve_bot_login().casefold()
         return [
             comment
             for comment in self._list_review_comments()
             if BOT_SIGNATURE in (comment.get("body") or "")
+            and (((comment.get("user") or {}).get("login") or "").casefold() == bot_login)
         ]
 
     def _delete_comments(self, comments: list[dict]) -> int:

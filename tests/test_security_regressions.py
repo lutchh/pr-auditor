@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -5,6 +6,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from src import __version__
+from src.config_loader import DEFAULT_CONFIG, load_config_text
 from src.diff_parser import parse_diff
 from src.github_commenter import (
     GitHubCommenter,
@@ -79,6 +82,8 @@ class LLMResponseSecurityTests(unittest.TestCase):
             "prose": f"Review complete. {valid}",
             "extra field": json.dumps({"findings": [make_finding(extra="value")]}),
             "uppercase severity": json.dumps({"findings": [make_finding(severity="High")]}),
+            "list severity": json.dumps({"findings": [make_finding(severity=[])]}),
+            "object severity": json.dumps({"findings": [make_finding(severity={})]}),
             "unknown rule": json.dumps({"findings": [make_finding(rule_id="other")]}),
             "wrong file": json.dumps({"findings": [make_finding(file_path="other.py")]}),
             "extra top-level field": json.dumps({"findings": [], "summary": "clean"}),
@@ -108,6 +113,23 @@ class LLMResponseSecurityTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             client = LLMClient(provider="cli")
         self.assertEqual(client.model, "gpt-6-luna")
+
+
+class ConfigSecurityTests(unittest.TestCase):
+    def test_max_chunks_per_run_requires_a_non_boolean_positive_integer(self):
+        self.assertEqual(DEFAULT_CONFIG["max_chunks_per_run"], 100)
+        self.assertEqual(
+            load_config_text("max_chunks_per_run: 2\n")["max_chunks_per_run"],
+            2,
+        )
+
+        for value in (True, False, 0, -1, 1.5, "1", None):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    "max_chunks_per_run must be a positive integer",
+                ):
+                    load_config_text(f"max_chunks_per_run: {json.dumps(value)}\n")
 
 
 class DiffAndLocationTests(unittest.TestCase):
@@ -145,6 +167,91 @@ class DiffAndLocationTests(unittest.TestCase):
                 with self.assertRaises(GitHubCommenterError):
                     validate_finding_locations([finding], files)
 
+    def test_chunk_line_numbers_track_removed_boundaries_and_fallbacks(self):
+        diff = (
+            "diff --git a/app.py b/app.py\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -1 +1,3 @@\n"
+            "+aaaa\n"
+            "+bbbb\n"
+            "-old\n"
+            "+cccc\n"
+        )
+
+        files = parse_diff(diff, [], 18, chunk_output=True)
+
+        self.assertEqual(
+            [file_data["hunks"][0]["line_number"] for file_data in files],
+            [1, 3],
+        )
+        self.assertEqual(files[1]["hunks"][0]["content"], "     -old\n3: +cccc")
+
+        removed_only_diff = (
+            "diff --git a/app.py b/app.py\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -4,2 +4,0 @@\n"
+            "-old\n"
+            "-older\n"
+        )
+        removed_only_files = parse_diff(
+            removed_only_diff,
+            [],
+            12,
+            chunk_output=True,
+        )
+        self.assertEqual(len(removed_only_files), 2)
+        self.assertEqual(
+            [file_data["hunks"][0]["line_number"] for file_data in removed_only_files],
+            [4, 4],
+        )
+
+    def test_chunked_output_preserves_late_lines_and_their_locations(self):
+        diff = (
+            "diff --git a/app.py b/app.py\n"
+            "--- a/app.py\n"
+            "+++ b/app.py\n"
+            "@@ -0,0 +1,100 @@\n"
+            + "".join(f"+{line}\n" for line in range(1, 101))
+            + "@@ -100,0 +101,100 @@\n"
+            + "".join(f"+{line}\n" for line in range(101, 200))
+            + "+SECRET_AFTER_LIMIT\n"
+        )
+
+        files = parse_diff(diff, [], 120, chunk_output=True)
+        unchunked_files = parse_diff(diff, [], 10000)
+        chunked_lines = [
+            line
+            for file_data in files
+            for hunk in file_data["hunks"]
+            for line in hunk["content"].splitlines()
+        ]
+        unchunked_lines = [
+            line
+            for file_data in unchunked_files
+            for hunk in file_data["hunks"]
+            for line in hunk["content"].splitlines()
+        ]
+
+        self.assertGreater(len(files), 1)
+        self.assertEqual(len(unchunked_files[0]["hunks"]), 2)
+        self.assertEqual(chunked_lines, unchunked_lines)
+        self.assertEqual(chunked_lines[0], "1: +1")
+        self.assertEqual(chunked_lines[-1], "200: +SECRET_AFTER_LIMIT")
+        validate_finding_locations(
+            [
+                make_finding(file_path="app.py", line_number=1),
+                make_finding(file_path="app.py", line_number=200),
+            ],
+            files,
+        )
+        with self.assertRaises(GitHubCommenterError):
+            validate_finding_locations(
+                [make_finding(file_path="app.py", line_number=201)],
+                files,
+            )
+
 
 class FakeResponse:
     def __init__(self, status=200, text="", payload=None):
@@ -173,6 +280,7 @@ def make_commenter(session):
         repository="owner/repo",
         pr_number=7,
         api_url="https://github.test",
+        bot_login="test-bot",
         session=session,
     )
 
@@ -201,8 +309,17 @@ class GitHubSecurityTests(unittest.TestCase):
         def handler(method, url, headers, kwargs):
             if method == "GET" and url.endswith("/comments"):
                 return FakeResponse(payload=[
-                    {"id": 11, "body": "old <!-- ai-pr-auditor -->"},
-                    {"id": 12, "body": "human"},
+                    {
+                        "id": 11,
+                        "body": "old <!-- ai-pr-auditor -->",
+                        "user": {"login": "test-bot"},
+                    },
+                    {"id": 12, "body": "human", "user": {"login": "contributor"}},
+                    {
+                        "id": 13,
+                        "body": "spoofed <!-- ai-pr-auditor -->",
+                        "user": {"login": "contributor"},
+                    },
                 ])
             if method == "POST" and url.endswith("/reviews"):
                 return FakeResponse(status=201, payload={"id": 99})
@@ -216,12 +333,52 @@ class GitHubSecurityTests(unittest.TestCase):
         operations = [call[0] for call in session.calls]
         self.assertLess(operations.index("POST"), operations.index("DELETE"))
         self.assertFalse(any(call[0] == "DELETE" and call[1].endswith("/12") for call in session.calls))
+        self.assertFalse(any(call[0] == "DELETE" and call[1].endswith("/13") for call in session.calls))
         self.assertFalse(any(call[0] == "DELETE" and call[1].endswith("/99") for call in session.calls))
+
+    def test_local_token_resolves_owner_and_preserves_spoofed_comments(self):
+        def handler(method, url, headers, kwargs):
+            if method == "GET" and url.endswith("/user"):
+                return FakeResponse(payload={"login": "local-user"})
+            if method == "GET" and url.endswith("/comments"):
+                return FakeResponse(payload=[
+                    {
+                        "id": 21,
+                        "body": "<!-- ai-pr-auditor -->",
+                        "user": {"login": "local-user"},
+                    },
+                    {
+                        "id": 22,
+                        "body": "<!-- ai-pr-auditor -->",
+                        "user": {"login": "attacker"},
+                    },
+                ])
+            if method == "DELETE" and url.endswith("/21"):
+                return FakeResponse(status=204)
+            raise AssertionError((method, url))
+
+        session = FakeSession(handler)
+        commenter = GitHubCommenter(
+            token="test",
+            repository="owner/repo",
+            pr_number=7,
+            api_url="https://github.test",
+            session=session,
+        )
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "false"}):
+            self.assertEqual(commenter.clear_existing_comments(), 1)
+        self.assertFalse(
+            any(call[0] == "DELETE" and call[1].endswith("/22") for call in session.calls)
+        )
 
     def test_failed_review_post_preserves_old_comments(self):
         def handler(method, url, headers, kwargs):
             if method == "GET" and url.endswith("/comments"):
-                return FakeResponse(payload=[{"id": 11, "body": "<!-- ai-pr-auditor -->"}])
+                return FakeResponse(payload=[{
+                    "id": 11,
+                    "body": "<!-- ai-pr-auditor -->",
+                    "user": {"login": "test-bot"},
+                }])
             if method == "POST" and url.endswith("/reviews"):
                 return FakeResponse(status=422, text="invalid line")
             raise AssertionError((method, url))
@@ -244,6 +401,34 @@ class MainSecurityTests(unittest.TestCase):
         with patch("src.main.LLMClient") as client_class:
             client_class.return_value.analyze.return_value = [make_finding(line_number=999)]
             self.assertEqual(main(["--diff-file", str(self.fixture), "--dry-run"]), 2)
+
+    def test_chunk_limit_returns_error_before_creating_llm_client(self):
+        config = {
+            "ignore_patterns": [],
+            "max_chars_per_file": 120,
+            "max_chunks_per_run": 1,
+            "fail_on_severity": "high",
+            "rules": RULES,
+        }
+        chunks = [
+            {"file_path": "app.py", "hunks": []},
+            {"file_path": "app.py", "hunks": []},
+        ]
+
+        with patch("src.main.load_config", return_value=config), patch(
+            "src.main.parse_diff", return_value=chunks
+        ) as parse_mock, patch("src.main.LLMClient") as client_class, self.assertLogs(
+            "src.main", level="ERROR"
+        ) as logs:
+            self.assertEqual(
+                main(["--diff-file", str(self.fixture), "--dry-run"]),
+                2,
+            )
+
+        parse_mock.assert_called_once()
+        client_class.assert_not_called()
+        self.assertIn("Review requires 2 chunks", logs.output[0])
+        self.assertIn("max_chunks_per_run limit of 1", logs.output[0])
 
     def test_remote_review_uses_base_rules_not_workspace_rules(self):
         base_rules = (
@@ -272,9 +457,62 @@ class MainSecurityTests(unittest.TestCase):
             ".pr-rules.yml", BASE_SHA, missing_ok=True
         )
 
+    def test_version_option_reports_package_version(self):
+        output = io.StringIO()
+        with patch("sys.stdout", output), self.assertRaises(SystemExit) as raised:
+            main(["--version"])
+
+        self.assertEqual(raised.exception.code, 0)
+        self.assertIn(__version__, output.getvalue())
+
     def test_action_cli_mode_is_rejected_clearly(self):
         with patch.dict(os.environ, {"GITHUB_ACTIONS": "true", "LLM_PROVIDER": "cli"}):
             self.assertEqual(main(["--diff-file", str(self.fixture), "--dry-run"]), 2)
+
+    def test_dry_run_shows_locations_and_supports_windows_console_encoding(self):
+        finding = make_finding(issue="A secret was added. \U0001f534")
+        output_bytes = io.BytesIO()
+        console = io.TextIOWrapper(
+            output_bytes,
+            encoding="cp1252",
+            write_through=True,
+        )
+
+        with patch("src.main.LLMClient") as client_class, patch("sys.stdout", console):
+            client_class.return_value.analyze.return_value = [finding]
+            exit_code = main(["--diff-file", str(self.fixture), "--dry-run"])
+
+        console.flush()
+        output = output_bytes.getvalue().decode("cp1252")
+        self.assertEqual(exit_code, 1)
+        self.assertIn("Location: src/config.py:1", output)
+        self.assertIn("\\U0001f534", output)
+
+    def test_remote_empty_diff_clears_stale_comments(self):
+        commenter = Mock()
+        commenter.fetch_pr_base_sha.return_value = BASE_SHA
+        commenter.fetch_repository_file.return_value = None
+        commenter.fetch_pr_diff.return_value = ""
+
+        with patch("src.main.GitHubCommenter", return_value=commenter), patch(
+            "src.main.LLMClient"
+        ) as client_class:
+            self.assertEqual(main([]), 0)
+
+        commenter.post_review_comments.assert_called_once_with([])
+        client_class.assert_not_called()
+
+    def test_remote_empty_diff_dry_run_does_not_mutate_comments(self):
+        commenter = Mock()
+        commenter.fetch_pr_base_sha.return_value = BASE_SHA
+        commenter.fetch_repository_file.return_value = None
+        commenter.fetch_pr_diff.return_value = ""
+
+        with patch("src.main.GitHubCommenter", return_value=commenter):
+            self.assertEqual(main(["--dry-run"]), 0)
+
+        commenter.post_review_comments.assert_not_called()
+        commenter.clear_existing_comments.assert_not_called()
 
 
 if __name__ == "__main__":

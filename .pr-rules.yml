@@ -9,6 +9,7 @@ ignore_patterns:
   - "dist/*"
 
 max_chars_per_file: 8000
+max_chunks_per_run: 100
 fail_on_severity: high
 
 rules:

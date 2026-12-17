@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pr-auditor"
-version = "0.1.0"
+dynamic = ["version"]
 description = "AI-assisted pull request security and project-rule reviews"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,8 +14,17 @@ dependencies = [
     "requests",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<10",
+    "coverage>=7,<8",
+]
+
 [project.scripts]
 pr-auditor = "src.main:main"
 
 [tool.setuptools]
 packages = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "src.__version__" }

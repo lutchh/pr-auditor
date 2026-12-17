@@ -94,7 +94,10 @@ def parse_llm_response(response_text: str, strict: bool = True) -> list[dict]:
             reject(f"Finding {index} line_number must be a positive integer.")
             continue
 
-        if finding["severity"] not in _VALID_SEVERITIES:
+        if (
+            not isinstance(finding["severity"], str)
+            or finding["severity"] not in _VALID_SEVERITIES
+        ):
             reject(f"Finding {index} severity is invalid.")
             continue
 
@@ -308,6 +311,7 @@ def main() -> None:
         diff_text,
         config["ignore_patterns"],
         config["max_chars_per_file"],
+        chunk_output=True,
     )
     if not files:
         parser.error("No reviewable text files were found in the supplied diff.")

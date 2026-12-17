@@ -80,12 +80,80 @@ def _truncate_hunks(hunks: list[dict], max_chars: int) -> list[dict]:
     return result
 
 
+def _piece_line_number(lines: list[str], fallback: int) -> int:
+    """Use the first actual new-file line in a piece, or its tracked position."""
+    for line in lines:
+        match = re.match(r"^(\d+):", line)
+        if match:
+            return int(match.group(1))
+    return fallback
+
+
+def _chunk_file_result(file_result: dict, max_chars: int) -> list[dict]:
+    """Split a parsed file into review chunks without discarding any lines."""
+    pieces = []
+    for hunk in file_result["hunks"]:
+        if len(hunk["content"]) <= max_chars:
+            pieces.append(hunk)
+            continue
+
+        piece_lines = []
+        piece_length = 0
+        next_new_line_number = hunk["line_number"]
+        piece_fallback = next_new_line_number
+        for line in hunk["content"].split("\n"):
+            next_length = len(line) if not piece_lines else piece_length + 1 + len(line)
+            if piece_lines and next_length > max_chars:
+                pieces.append(
+                    {
+                        "line_number": _piece_line_number(piece_lines, piece_fallback),
+                        "content": "\n".join(piece_lines),
+                    }
+                )
+                piece_lines = []
+                piece_length = 0
+                piece_fallback = next_new_line_number
+
+            piece_lines.append(line)
+            piece_length = len(line) if len(piece_lines) == 1 else next_length
+            match = re.match(r"^(\d+):", line)
+            if match:
+                next_new_line_number = int(match.group(1)) + 1
+
+        if piece_lines:
+            pieces.append(
+                {
+                    "line_number": _piece_line_number(piece_lines, piece_fallback),
+                    "content": "\n".join(piece_lines),
+                }
+            )
+
+    chunks = []
+    current_chunk = []
+    current_length = 0
+    for piece in pieces:
+        content_length = len(piece["content"])
+        if current_chunk and current_length + content_length > max_chars:
+            chunks.append(current_chunk)
+            current_chunk = []
+            current_length = 0
+        current_chunk.append(piece)
+        current_length += content_length
+    if current_chunk:
+        chunks.append(current_chunk)
+
+    # A single unusually long line is kept intact rather than losing its location.
+    return [
+        {"file_path": file_result["file_path"], "hunks": chunk}
+        for chunk in chunks
+    ]
+
+
 def _build_file_result(
     file_path: str | None,
     hunks: list[_Hunk],
     is_binary: bool,
     ignore_patterns: list[str],
-    max_chars: int,
 ) -> dict | None:
     if (
         not file_path
@@ -102,10 +170,30 @@ def _build_file_result(
     if not rendered_hunks:
         return None
 
-    return {
-        "file_path": file_path,
-        "hunks": _truncate_hunks(rendered_hunks, max_chars),
-    }
+    return {"file_path": file_path, "hunks": rendered_hunks}
+
+
+def _prepare_file_result(
+    file_path: str | None,
+    hunks: list[_Hunk],
+    is_binary: bool,
+    ignore_patterns: list[str],
+    max_chars: int,
+    chunk_output: bool,
+) -> list[dict]:
+    file_result = _build_file_result(
+        file_path,
+        hunks,
+        is_binary,
+        ignore_patterns,
+    )
+    if file_result is None:
+        return []
+    if chunk_output:
+        return _chunk_file_result(file_result, max_chars)
+
+    file_result["hunks"] = _truncate_hunks(file_result["hunks"], max_chars)
+    return [file_result]
 
 
 def _new_file_path(header: str) -> str:
@@ -122,6 +210,7 @@ def parse_diff(
     diff_text: str,
     ignore_patterns: list[str],
     max_chars: int,
+    chunk_output: bool = False,
 ) -> list[dict]:
     """Parse a unified Git diff and return text-file hunks with new line numbers.
 
@@ -129,7 +218,9 @@ def parse_diff(
     ``content`` string. Every content line starts with its actual new-file line
     number and retains its unified diff prefix, so additions remain identifiable.
     Removed lines are included without line numbers for security context and do
-    not increment the new-file line counter.
+    not increment the new-file line counter. When ``chunk_output`` is true, large
+    files are split across multiple entries with the same path and no lines are
+    discarded. The default retains the legacy truncation behavior for compatibility.
     """
     files = []
     current_path = None
@@ -141,15 +232,16 @@ def parse_diff(
 
     for line in diff_text.splitlines():
         if line.startswith("diff --git "):
-            file_result = _build_file_result(
-                current_path,
-                current_hunks,
-                current_binary,
-                ignore_patterns,
-                max_chars,
+            files.extend(
+                _prepare_file_result(
+                    current_path,
+                    current_hunks,
+                    current_binary,
+                    ignore_patterns,
+                    max_chars,
+                    chunk_output,
+                )
             )
-            if file_result is not None:
-                files.append(file_result)
 
             current_path = None
             current_hunks = []
@@ -189,15 +281,16 @@ def parse_diff(
             # Keep old-file context without inventing a new-file line number.
             current_hunk.lines.append(f"     {line}")
 
-    file_result = _build_file_result(
-        current_path,
-        current_hunks,
-        current_binary,
-        ignore_patterns,
-        max_chars,
+    files.extend(
+        _prepare_file_result(
+            current_path,
+            current_hunks,
+            current_binary,
+            ignore_patterns,
+            max_chars,
+            chunk_output,
+        )
     )
-    if file_result is not None:
-        files.append(file_result)
 
     return files
 
